@@ -1,0 +1,77 @@
+name: Build Disrobe for Acode (AArch64 musl)
+
+on:
+  workflow_dispatch:
+    inputs:
+      disrobe_ref:
+        description: "Disrobe branch, tag, or commit to build"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build aarch64-unknown-linux-musl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out Disrobe source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: 1-3-7/disrobe
+          ref: ${{ inputs.disrobe_ref }}
+          path: disrobe-src
+          persist-credentials: false
+
+      - name: Set up Python required by the Disrobe workspace
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        id: setup-python
+        with:
+          python-version: "3.12"
+
+      - name: Export PYO3_PYTHON
+        shell: bash
+        run: echo "PYO3_PYTHON=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
+
+      - name: Cross-compile the full CLI for Alpine ARM64 musl
+        uses: houseabsolute/actions-rust-cross@85826e468eac832e251ac58f6191ba784db237c8
+        env:
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+          RUSTFLAGS: "-D warnings"
+        with:
+          command: build
+          target: aarch64-unknown-linux-musl
+          toolchain: "1.96.1"
+          args: --locked --release --bin disrobe
+          strip: false
+          working-directory: disrobe-src
+
+      - name: Verify architecture and static linkage
+        shell: bash
+        working-directory: disrobe-src
+        run: |
+          set -euo pipefail
+          BIN="target/aarch64-unknown-linux-musl/release/disrobe"
+          test -s "$BIN"
+          chmod +x "$BIN"
+          file "$BIN"
+          readelf -h "$BIN" | grep -q 'AArch64'
+          if readelf -l "$BIN" | grep -q 'INTERP'; then
+            echo "ERROR: binary has a dynamic interpreter; expected a static musl build" >&2
+            exit 1
+          fi
+          sha256sum "$BIN" > "$BIN.sha256"
+          "$BIN" --version
+
+      - name: Upload the ARM64 musl binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: disrobe-aarch64-unknown-linux-musl
+          path: |
+            disrobe-src/target/aarch64-unknown-linux-musl/release/disrobe
+            disrobe-src/target/aarch64-unknown-linux-musl/release/disrobe.sha256
+          if-no-files-found: error
+          retention-days: 14
